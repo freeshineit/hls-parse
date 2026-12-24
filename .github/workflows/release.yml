@@ -1,102 +1,111 @@
-# 整个流程的名字
 name: Release
-# 触发时机，在 tag 被 push 操作触发
+
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  id-token: write # Required for OIDC
-  contents: write
+  contents: read
 
-# 任务，定义个changelog 的任务
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  changelog:
-    name: Release
+  release:
+    name: Validate, publish, and release
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
 
-      # 设置 Node
-      - name: Setup Node
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 8
+          run_install: false
+
+      - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
-      # 设置 pnpm
-      - name: Setup PNPM
-        uses: pnpm/action-setup@v5
-        with:
-          version: 8
-
-      # 安装依赖
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Lint
-        run: pnpm run lint
+        run: pnpm run lint:check
 
-      - name: Format
-        run: pnpm run fmt
+      - name: Check formatting
+        run: pnpm run fmt:check
 
       - name: Test
-        run: pnpm run test
+        run: pnpm run test --runInBand --silent
 
       - name: Build
         run: pnpm run build
 
-      # 获取 tag 的版本类型（仅支持 正式版、alpha和beta版）
-      - name: Determine release tag
-        id: determine_tag
+      - name: Validate release version
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          TAG=$(echo "${GITHUB_REF}" | sed 's/refs\/tags\/\(.*\)/\1/')
-          if [[ "$TAG" =~ -alpha ]]; then
-            echo "tag=alpha" >> "$GITHUB_OUTPUT"
-          elif [[ "$TAG" =~ -beta ]]; then
-            echo "tag=beta" >> "$GITHUB_OUTPUT"
-          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag=latest" >> "$GITHUB_OUTPUT"
-          else
-            echo "Unsupported version detected. Terminating."
+          set -euo pipefail
+
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          TAG_VERSION="${RELEASE_TAG#v}"
+          if [[ "$TAG_VERSION" != "$PACKAGE_VERSION" ]]; then
+            echo "Tag $RELEASE_TAG does not match package version $PACKAGE_VERSION." >&2
             exit 1
           fi
-      # # 打包
-      # - name: Build Packages
-      #   run: pnpm run build
-      # 发布npm 发布前执行了prepublishOnly
-      - name: Publish npm
-        run: npm publish --tag ${{ steps.determine_tag.outputs.tag }} --access public
 
-      - name: Build Release.txt
-        run: echo ${{ github.sha }} > Release.txt
-      - name: Test
-        run: cat Release.txt
-      # 打包 dist 为自定义压缩包
-      - name: Create release archive
-        run: |
-          PKG_NAME=$(node -p "require('./package.json').name.replace(/^@.*\//, '')")
-          VERSION=$(node -p "require('./package.json').version")
-          ARCHIVE_NAME="${PKG_NAME}-${VERSION}"
+          if [[ "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)(\.[0-9A-Za-z-]+)*$ ]]; then
+            NPM_TAG="${BASH_REMATCH[1]}"
+          elif [[ "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            NPM_TAG=latest
+          else
+            echo "Unsupported package version: $PACKAGE_VERSION" >&2
+            exit 1
+          fi
 
-          # 创建包含 dist src 和 package.json 的 zip 包
-          zip -r "${ARCHIVE_NAME}.zip" src dist README.md README.zh-CN.md package.json
+          echo "npm_tag=$NPM_TAG" >> "$GITHUB_OUTPUT"
 
-          # 创建包含 dist src 和 package.json 的 tar.gz 包
-          tar -czf "${ARCHIVE_NAME}.tar.gz" src dist README.md README.zh-CN.md package.json
-
-          echo "archive_name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
+      - name: Create release archives
         id: archive
+        run: |
+          set -euo pipefail
 
-      # 自动创建 GitHub Release
+          PACKAGE_NAME="$(node -p "require('./package.json').name.replace(/^@.*\\//, '')")"
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          ARCHIVE_NAME="${PACKAGE_NAME}-${PACKAGE_VERSION}"
+
+          zip -r -X "${ARCHIVE_NAME}.zip" src dist README.md README.zh-CN.md package.json
+          tar -czf "${ARCHIVE_NAME}.tar.gz" src dist README.md README.zh-CN.md package.json
+          printf '%s\n' "$GITHUB_SHA" > Release.txt
+
+          echo "archive_name=$ARCHIVE_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public --tag "${{ steps.release.outputs.npm_tag }}"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           generate_release_notes: true
-          prerelease: ${{ steps.determine_tag.outputs.tag != 'latest' }}
+          prerelease: ${{ steps.release.outputs.npm_tag != 'latest' }}
           files: |
             ${{ steps.archive.outputs.archive_name }}.zip
             ${{ steps.archive.outputs.archive_name }}.tar.gz
