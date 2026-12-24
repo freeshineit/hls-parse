@@ -84,15 +84,16 @@ console.log(playlist.segments[0].uri); // https://example.com/hls/segment1.ts
 
 将 M3U8 播放列表字符串解析为结构化对象。
 
-| 参数                       | 类型                              | 描述                                |
-| -------------------------- | --------------------------------- | ----------------------------------- |
-| `text`                     | `string`                          | 原始 M3U8 播放列表内容              |
-| `options.uri`              | `string`                          | （可选）用于解析相对 URL 的基准 URI |
-| `options.customTagParsers` | `Record<string, CustomTagParser>` | （可选）自定义标签解析器            |
+| 参数                       | 类型                              | 描述                                   |
+| -------------------------- | --------------------------------- | -------------------------------------- |
+| `text`                     | `string`                          | 原始 M3U8 播放列表内容                 |
+| `options.uri`              | `string`                          | （可选）用于解析相对 URL 的基准 URI    |
+| `options.customTagParsers` | `Record<string, CustomTagParser>` | （可选）自定义标签解析器               |
+| `options.onError`          | `(reason: string) => void`        | （可选）接收解析诊断；同时写入警告日志 |
 
 **返回值：** `MasterPlaylist | MediaPlaylist`
 
-**抛出：** 如果播放列表违反 RFC 8216 语法规则，抛出 `InvalidPlaylistError`。
+播放列表无效时会通过 `options.onError` 回调错误原因，并写入 `console.warn` 日志；解析继续并返回可用的部分结果。
 
 ### 类型判别
 
@@ -127,7 +128,7 @@ resolveUrl(base: string | undefined, relative: string): string
 
 ### InvalidPlaylistError
 
-解析到无效播放列表时抛出的错误类，继承自 `Error`。
+为保持 API 兼容而保留的旧错误类；解析器不会抛出该错误，而是通过回调和警告日志报告问题。
 
 ## 类型定义
 
@@ -306,19 +307,20 @@ resolveUrl(base: string | undefined, relative: string): string
 
 ### 媒体播放列表标签
 
-| 标签                            | 描述                          |
-| ------------------------------- | ----------------------------- |
-| `#EXT-X-TARGETDURATION`         | 最大分片时长                  |
-| `#EXT-X-MEDIA-SEQUENCE`         | 媒体序列号                    |
-| `#EXT-X-DISCONTINUITY-SEQUENCE` | 不连续序列号                  |
-| `#EXT-X-ENDLIST`                | 播放列表结束                  |
-| `#EXT-X-PLAYLIST-TYPE`          | 播放列表类型（`EVENT`/`VOD`） |
-| `#EXT-X-I-FRAMES-ONLY`          | 仅 I 帧播放列表               |
-| `#EXT-X-SERVER-CONTROL`         | LL-HLS 服务器控制             |
-| `#EXT-X-PART-INF`               | LL-HLS 部分分片参数           |
-| `#EXT-X-PREFETCH`               | 预取分片（LL-HLS）            |
-| `#EXT-X-RENDITION-REPORT`       | 呈现报告（LL-HLS）            |
-| `#EXT-X-SKIP`                   | 跳过分片（LL-HLS）            |
+| 标签                            | 描述                               |
+| ------------------------------- | ---------------------------------- |
+| `#EXT-X-ALLOW-CACHE`            | 旧版缓存指令（`YES`/`NO`，已弃用） |
+| `#EXT-X-TARGETDURATION`         | 最大分片时长                       |
+| `#EXT-X-MEDIA-SEQUENCE`         | 媒体序列号                         |
+| `#EXT-X-DISCONTINUITY-SEQUENCE` | 不连续序列号                       |
+| `#EXT-X-ENDLIST`                | 播放列表结束                       |
+| `#EXT-X-PLAYLIST-TYPE`          | 播放列表类型（`EVENT`/`VOD`）      |
+| `#EXT-X-I-FRAMES-ONLY`          | 仅 I 帧播放列表                    |
+| `#EXT-X-SERVER-CONTROL`         | LL-HLS 服务器控制                  |
+| `#EXT-X-PART-INF`               | LL-HLS 部分分片参数                |
+| `#EXT-X-PREFETCH`               | 预取分片（LL-HLS）                 |
+| `#EXT-X-RENDITION-REPORT`       | 呈现报告（LL-HLS）                 |
+| `#EXT-X-SKIP`                   | 跳过分片（LL-HLS）                 |
 
 ### Master 播放列表标签
 
@@ -340,18 +342,14 @@ resolveUrl(base: string | undefined, relative: string): string
 
 ## 错误处理
 
-当播放列表违反 RFC 8216 规则时，解析器会抛出 `InvalidPlaylistError`（继承自 `Error`）：
+播放列表无效时，解析器会记录警告；也可以通过 `onError` 接收错误原因：
 
 ```typescript
-import { parser, InvalidPlaylistError } from "@skax/hls-parse";
+import { parser } from "@skax/hls-parse";
 
-try {
-  const playlist = parser(invalidM3u8);
-} catch (error) {
-  if (error instanceof InvalidPlaylistError) {
-    console.error("无效的播放列表:", error.message);
-  }
-}
+const playlist = parser(invalidM3u8, {
+  onError: (reason) => console.error("无效的播放列表:", reason),
+});
 ```
 
 ## 自定义标签解析

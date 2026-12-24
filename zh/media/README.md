@@ -84,14 +84,15 @@ console.log(playlist.segments[0].uri); // https://example.com/hls/segment1.ts
 
 Parses an M3U8 playlist string into a structured object.
 
-| Parameter     | Type     | Description                                     |
-| ------------- | -------- | ----------------------------------------------- |
-| `text`        | `string` | The raw M3U8 playlist content                   |
-| `options.uri` | `string` | (Optional) Base URI for resolving relative URLs |
+| Parameter         | Type                       | Description                                                       |
+| ----------------- | -------------------------- | ----------------------------------------------------------------- |
+| `text`            | `string`                   | The raw M3U8 playlist content                                     |
+| `options.uri`     | `string`                   | (Optional) Base URI for resolving relative URLs                   |
+| `options.onError` | `(reason: string) => void` | (Optional) Receives parsing diagnostics; warnings are also logged |
 
 **Returns:** `MasterPlaylist | MediaPlaylist`
 
-**Throws:** `InvalidPlaylistError` if the playlist violates RFC 8216 syntax rules.
+Invalid playlist input is reported through `options.onError` and `console.warn`. Parsing continues and returns the available partial playlist.
 
 ### Relative URI
 
@@ -103,7 +104,7 @@ Resolves a relative URI against a base URI.
 
 ### InvalidPlaylistError
 
-Error class thrown when parsing invalid playlists.
+Legacy error class retained for API compatibility; the parser reports invalid input through a callback and warning log instead of throwing.
 
 ## Types
 
@@ -216,6 +217,7 @@ Union type of `MasterPlaylist` and `MediaPlaylist`.
 
 ### Media Playlist Tags
 
+- `#EXT-X-ALLOW-CACHE` – Deprecated legacy cache directive (`YES` or `NO`)
 - `#EXT-X-TARGETDURATION` – Maximum segment duration
 - `#EXT-X-MEDIA-SEQUENCE` – Media sequence number
 - `#EXT-X-DISCONTINUITY-SEQUENCE` – Discontinuity sequence number
@@ -244,18 +246,14 @@ Union type of `MasterPlaylist` and `MediaPlaylist`.
 
 ## Error Handling
 
-The parser throws `InvalidPlaylistError` (a subclass of `Error`) when a playlist violates RFC 8216 rules:
+Invalid playlist input is logged and can be handled with the optional `onError` callback:
 
 ```typescript
-import { parse, InvalidPlaylistError } from "@skax/hls-parse";
+import { parser } from "@skax/hls-parse";
 
-try {
-  const playlist = parser(invalidM3u8);
-} catch (error) {
-  if (error instanceof InvalidPlaylistError) {
-    console.error("Invalid playlist:", error.message);
-  }
-}
+const playlist = parser(invalidM3u8, {
+  onError: (reason) => console.error("Invalid playlist:", reason),
+});
 ```
 
 ## Examples
