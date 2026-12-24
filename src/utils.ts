@@ -13,18 +13,12 @@
  *
  * Custom error class for invalid playlist parsing.
  *
- * Thrown by the `parser` function when a playlist violates RFC 8216 syntax rules.
- * Extends the standard `Error` class.
+ * Retained for API compatibility. Playlist diagnostics are reported through
+ * `ParserOptions.onError` and `console.warn` instead of being thrown.
  *
  * @example
  * ```ts
- * try {
- *   parser(m3u8);
- * } catch (e) {
- *   if (e instanceof InvalidPlaylistError) {
- *     console.log(e.message);
- *   }
- * }
+ * const playlist = parser(m3u8, { onError: (reason) => console.warn(reason) });
  * ```
  */
 export class InvalidPlaylistError extends Error {
@@ -35,19 +29,22 @@ export class InvalidPlaylistError extends Error {
 }
 
 /**
- * 抛出无效播放列表错误。
+ * 报告无效播放列表诊断。
  *
- * Throws an {@link InvalidPlaylistError} with the given message.
- * Used throughout the parser to enforce RFC 8216 compliance.
+ * Reports the reason through the optional callback and warning log.
  *
  * @param message - The error message describing the violation
- * @returns never — function always throws
- * @throws {InvalidPlaylistError} Always
+ * @param onError - Optional callback receiving the diagnostic reason
+ * @returns void
  * @internal
  */
-export function INVALIDPLAYLIST(message: string) {
-  // throw new InvalidPlaylistError(message);
+// The parameter name documents the reason passed to consumers.
+// eslint-disable-next-line no-unused-vars
+type ParseErrorHandler = (reason: string) => void;
+
+export function INVALIDPLAYLIST(message: string, onError?: ParseErrorHandler): void {
   console.warn(message);
+  onError?.(message);
 }
 
 /**
@@ -151,13 +148,13 @@ export function splitByCommaWithPreservingQuotes(str: string): string[] {
  *
  * @param str - The numeric string (e.g., `"10.5"`)
  * @returns The parsed number
- * @throws {InvalidPlaylistError} If the string is not a valid number
+ * @param onError - Optional callback receiving an invalid-number diagnostic
  * @internal
  */
-export function toNumber(str: string): number {
+export function toNumber(str: string, onError?: ParseErrorHandler): number {
   const num = Number(str);
-  if (isNaN(num)) {
-    INVALIDPLAYLIST(`Invalid numeric value: ${str}`);
+  if (str.trim() === "" || !Number.isFinite(num)) {
+    INVALIDPLAYLIST(`Invalid numeric value: ${str}`, onError);
   }
   return num;
 }
@@ -296,11 +293,11 @@ import * as T from "./constants";
  *
  * The title field may contain percent-encoded UTF-8 characters.
  */
-export function parseEXTINF(param: string): ExtInfo {
+export function parseEXTINF(param: string, onError?: ParseErrorHandler): ExtInfo {
   const pair = splitAt(param, ",") as [string, string];
   return {
-    duration: toNumber(pair[0]),
-    title: pair[1] ? decodeURIComponent(encodeURIComponent(pair[1])) : undefined,
+    duration: toNumber(pair[0], onError),
+    title: pair[1] || undefined,
   };
 }
 
@@ -309,11 +306,11 @@ export function parseEXTINF(param: string): ExtInfo {
  *
  * Parses the EXT-X-BYTERANGE tag value. Format: #EXT-X-BYTERANGE:<n>[@<o>]
  */
-export function parseBYTERANGE(param: string): Byterange {
+export function parseBYTERANGE(param: string, onError?: ParseErrorHandler): Byterange {
   const pair = splitAt(param, "@");
   return {
-    length: toNumber(pair[0]),
-    offset: pair[1] ? toNumber(pair[1]) : -1,
+    length: toNumber(pair[0], onError),
+    offset: pair[1] ? toNumber(pair[1], onError) : -1,
   };
 }
 
@@ -322,9 +319,9 @@ export function parseBYTERANGE(param: string): Byterange {
  *
  * Parses a resolution string "widthxheight".
  */
-export function parseResolution(str: string): Resolution {
+export function parseResolution(str: string, onError?: ParseErrorHandler): Resolution {
   const pair = splitAt(str, "x") as [string, string];
-  return { width: toNumber(pair[0]), height: toNumber(pair[1]) };
+  return { width: toNumber(pair[0], onError), height: toNumber(pair[1], onError) };
 }
 
 /**
@@ -332,15 +329,14 @@ export function parseResolution(str: string): Resolution {
  *
  * Parses ALLOWED-CPC attribute value.
  */
-export function parseAllowedCpc(str: string): AllowedCpc[] {
+export function parseAllowedCpc(str: string, onError?: ParseErrorHandler): AllowedCpc[] {
   const message = "ALLOWED-CPC: Each entry must consist of KEYFORMAT and Content Protection Configuration";
   const list = str.split(",");
   const allowedCpcList: AllowedCpc[] = [];
   for (const item of list) {
     const [format, cpcText] = splitAt(item, ":");
     if (!format || !cpcText) {
-      INVALIDPLAYLIST(message);
-      continue;
+      INVALIDPLAYLIST(message, onError);
     }
     allowedCpcList.push({ format, cpcList: cpcText.split("/") });
   }
@@ -352,10 +348,10 @@ export function parseAllowedCpc(str: string): AllowedCpc[] {
  *
  * Parses an Initialization Vector from a hex string. Must be 128 bits (16 bytes).
  */
-export function parseIV(str: string): Uint8Array {
+export function parseIV(str: string, onError?: ParseErrorHandler): Uint8Array {
   const iv = hexToByteSequence(str);
   if (iv.length !== 16) {
-    INVALIDPLAYLIST("IV must be a 128-bit unsigned integer");
+    INVALIDPLAYLIST("IV must be a 128-bit unsigned integer", onError);
   }
   return iv;
 }
@@ -365,10 +361,10 @@ export function parseIV(str: string): Uint8Array {
  *
  * Parses a user-defined attribute value (X- prefixed).
  */
-export function parseUserAttribute(str: string): UserAttribute {
+export function parseUserAttribute(str: string, onError?: ParseErrorHandler): UserAttribute {
   if (str.startsWith('"')) return trim(str, '"')!;
   if (str.startsWith("0x") || str.startsWith("0X")) return hexToByteSequence(str);
-  return toNumber(str);
+  return toNumber(str, onError);
 }
 
 /**
@@ -376,7 +372,7 @@ export function parseUserAttribute(str: string): UserAttribute {
  *
  * Parses an attribute list (comma-separated key=value pairs).
  */
-export function parseAttributeList(param: string): ParsedAttrs {
+export function parseAttributeList(param: string, onError?: ParseErrorHandler): ParsedAttrs {
   const attributes: ParsedAttrs = {};
   for (const item of splitByCommaWithPreservingQuotes(param)) {
     const [key, value] = splitAt(item, "=");
@@ -390,16 +386,16 @@ export function parseAttributeList(param: string): ParsedAttrs {
         attributes[key] = new Date(val);
         break;
       case "IV":
-        attributes[key] = parseIV(val);
+        attributes[key] = parseIV(val, onError);
         break;
       case "BYTERANGE":
-        attributes[key] = parseBYTERANGE(val);
+        attributes[key] = parseBYTERANGE(val, onError);
         break;
       case "RESOLUTION":
-        attributes[key] = parseResolution(val);
+        attributes[key] = parseResolution(val, onError);
         break;
       case "ALLOWED-CPC":
-        attributes[key] = parseAllowedCpc(val);
+        attributes[key] = parseAllowedCpc(val, onError);
         break;
       case "END-ON-NEXT":
       case "DEFAULT":
@@ -428,14 +424,14 @@ export function parseAttributeList(param: string): ParsedAttrs {
       case "SKIPPED-SEGMENTS":
       case "SCORE":
       case "PROGRAM-ID":
-        attributes[key] = toNumber(val);
+        attributes[key] = toNumber(val, onError);
         break;
       default:
         if (key.startsWith("SCTE35-")) attributes[key] = hexToByteSequence(val);
-        else if (key.startsWith("X-")) attributes[key] = parseUserAttribute(value!);
+        else if (key.startsWith("X-")) attributes[key] = parseUserAttribute(value!, onError);
         else {
           if (key === "VIDEO-RANGE" && val !== "SDR" && val !== "HLG" && val !== "PQ") {
-            INVALIDPLAYLIST(`VIDEO-RANGE: unknown value "${val}"`);
+            INVALIDPLAYLIST(`VIDEO-RANGE: unknown value "${val}"`, onError);
           }
           attributes[key] = val;
         }
@@ -460,8 +456,13 @@ export function splitTag(line: string): [string, string | null] {
  *
  * Parses a tag's parameters into a structured [value, attributes] pair.
  */
-export function parseTagParam(name: string, param: string | null): TagParam {
-  if (param === null) return [null, null];
+export function parseTagParam(name: string, param: string | null, onError?: ParseErrorHandler): TagParam {
+  if (param === null) {
+    if (name === T.EXT_X_ALLOW_CACHE) {
+      INVALIDPLAYLIST("EXT-X-ALLOW-CACHE must be YES or NO.", onError);
+    }
+    return [null, null];
+  }
   switch (name) {
     case T.EXTM3U:
     case T.EXT_X_DISCONTINUITY:
@@ -476,12 +477,17 @@ export function parseTagParam(name: string, param: string | null): TagParam {
     case T.EXT_X_MEDIA_SEQUENCE:
     case T.EXT_X_DISCONTINUITY_SEQUENCE:
     case T.EXT_X_BITRATE:
-      return [toNumber(param), null];
+      return [toNumber(param, onError), null];
     case T.EXT_X_DEVICE_TIME:
       return [param, null];
+    case T.EXT_X_ALLOW_CACHE:
+      if (param !== "YES" && param !== "NO") {
+        INVALIDPLAYLIST(`EXT-X-ALLOW-CACHE must be YES or NO: ${param}`, onError);
+      }
+      return [param, null];
     case T.EXT_X_CUE_OUT:
-      if (!Number.isNaN(Number(param))) return [toNumber(param), null];
-      return [null, parseAttributeList(param)];
+      if (!Number.isNaN(Number(param))) return [toNumber(param, onError), null];
+      return [null, parseAttributeList(param, onError)];
     case T.EXT_X_KEY:
     case T.EXT_X_MAP:
     case T.EXT_X_DATERANGE:
@@ -499,11 +505,11 @@ export function parseTagParam(name: string, param: string | null): TagParam {
     case T.EXT_X_SKIP:
     case T.EXT_X_DEFINE:
     case T.EXT_X_CONTENT_STEERING:
-      return [null, parseAttributeList(param)];
+      return [null, parseAttributeList(param, onError)];
     case T.EXTINF:
-      return [parseEXTINF(param), null];
+      return [parseEXTINF(param, onError), null];
     case T.EXT_X_BYTERANGE:
-      return [parseBYTERANGE(param), null];
+      return [parseBYTERANGE(param, onError), null];
     case T.EXT_X_PROGRAM_DATE_TIME:
       return [param, null];
     case T.EXT_X_PLAYLIST_TYPE:

@@ -56,6 +56,7 @@ interface Tag {
   category: TagCategory;
   value: unknown;
   attributes: TagAttributes;
+  dateRange?: DateRange;
 }
 
 /** 播放列表中的一行 / A line in the playlist - either a parsed tag or a URI string */
@@ -71,6 +72,7 @@ interface ParseState {
   hash: Record<string, boolean>;
   /** 来自 ParserOptions 的自定义标签解析器 / Custom tag parsers from ParserOptions */
   customParsers?: Record<string, CustomTagParser>;
+  onError?: ParserOptions["onError"];
 }
 
 // ---------------------------------------------------------------------------
@@ -123,6 +125,7 @@ function getTagCategory(tagName: string): TagCategory {
 
     // ── Media Playlist Tags ─────────────────────────────────────
     case T.EXT_X_TARGETDURATION:
+    case T.EXT_X_ALLOW_CACHE:
     case T.EXT_X_MEDIA_SEQUENCE:
     case T.EXT_X_DISCONTINUITY_SEQUENCE:
     case T.EXT_X_ENDLIST:
@@ -177,13 +180,13 @@ function setCompatibleVersionOfKey(params: ParseState, attributes: TagAttributes
 // 已移至 utils.ts / parseAttributeList, splitTag, parseTagParam — all moved to utils.ts
 
 /**
- * Throws a mixed tags error when a playlist contains both
+ * Reports mixed tags when a playlist contains both
  * media and master playlist tags.
  *
- * 当播放列表同时包含 Media 和 Master 标签时抛出混合标签错误。
+ * 当播放列表同时包含 Media 和 Master 标签时报告混合标签问题。
  */
-function MIXEDTAGS() {
-  utils.INVALIDPLAYLIST("The file contains both media and master playlist tags.");
+function MIXEDTAGS(params: ParseState) {
+  utils.INVALIDPLAYLIST("The file contains both media and master playlist tags.", params.onError);
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +206,7 @@ function parseTag(line: string, params: ParseState): Tag | null {
     // 如有注册自定义解析器则使用 / 否则传递原始值 / If a custom parser is registered, use it; otherwise pass raw value.
     // 检测属性列表语法 / 在第一个逗号前包含 = / Detect attribute-list syntax (contains = before first comma) for proper parsing.
     const looksLikeAttrs = param && /^[A-Z0-9-]+=/.test(param);
-    const [value, attributes] = looksLikeAttrs ? [null, utils.parseAttributeList(param)] : utils.parseTagParam(name, param);
+    const [value, attributes] = looksLikeAttrs ? [null, utils.parseAttributeList(param, params.onError)] : utils.parseTagParam(name, param, params.onError);
     let customResult: unknown = value ?? param;
     if (params.customParsers && params.customParsers[name]) {
       customResult = params.customParsers[name](name, value ?? param, attributes || {});
@@ -219,11 +222,11 @@ function parseTag(line: string, params: ParseState): Tag | null {
   // 媒体播放列表标签（RENDITION-REPORT 和 PREFETCH 除外）同一类型只能出现一次
   if (category === "MediaPlaylist" && name !== T.EXT_X_RENDITION_REPORT && name !== T.EXT_X_PREFETCH) {
     if (params.hash[name]) {
-      utils.INVALIDPLAYLIST("There MUST NOT be more than one Media Playlist tag of each type in any Media Playlist");
+      utils.INVALIDPLAYLIST("There MUST NOT be more than one Media Playlist tag of each type in any Media Playlist", params.onError);
     }
     params.hash[name] = true;
   }
-  const [value, attributes] = utils.parseTagParam(name, param);
+  const [value, attributes] = utils.parseTagParam(name, param, params.onError);
   return { name, category, value, attributes: attributes || {} };
 }
 
@@ -237,7 +240,7 @@ function parseTag(line: string, params: ParseState): Tag | null {
  * Logic / 逻辑:
  *   - Segment / MediaPlaylist → 设定 isMasterPlaylist = false
  *   - MasterPlaylist          → 设定 isMasterPlaylist = true
- *   - 如果已设定为相反类型 → 抛出 MIXEDTAGS 错误
+ *   - 如果已设定为相反类型 → 报告 MIXEDTAGS 错误
  *   - Basic / MediaorMasterPlaylist / Unknown → 不改变判定
  */
 function CHECKTAGCATEGORY(category: TagCategory, params: ParseState) {
@@ -248,7 +251,7 @@ function CHECKTAGCATEGORY(category: TagCategory, params: ParseState) {
       return;
     }
     if (params.isMasterPlaylist) {
-      MIXEDTAGS(); // 之前判定为 Master，现在出现媒体标签 → 混用 / Previously determined as Master, now media tag appears → mixed
+      MIXEDTAGS(params); // 之前判定为 Master，现在出现媒体标签 → 混用 / Previously determined as Master, now media tag appears → mixed
     }
     return;
   }
@@ -259,7 +262,7 @@ function CHECKTAGCATEGORY(category: TagCategory, params: ParseState) {
       return;
     }
     if (params.isMasterPlaylist === false) {
-      MIXEDTAGS(); // 之前判定为 Media，现在出现主列表标签 → 混用 / Previously determined as Media, now master tag appears → mixed
+      MIXEDTAGS(params); // 之前判定为 Media，现在出现主列表标签 → 混用 / Previously determined as Media, now master tag appears → mixed
     }
   }
   // Basic / MediaorMasterPlaylist / Unknown → 不改变类型判定 / Basic / MediaorMasterPlaylist / Unknown → do not change type determination
@@ -279,23 +282,15 @@ function lexicalParser(text: string, params: ParseState): Line[] {
   const lines: Line[] = [];
 
   // 去除 UTF-8 BOM / Strip UTF-8 BOM if present (RFC 8216 §4.1: MUST NOT contain BOM)
-  let normalized = text;
-  if (normalized.charCodeAt(0) === 0xfeff) {
-    normalized = normalized.slice(1);
-  }
-
-  // 按常见换行符分割 / Split by common line endings
-  const rawLines = normalized.split(/\r?\n/);
-
-  for (const l of rawLines) {
+  let lineStart = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (lineStart <= text.length) {
+    const lineEnd = text.indexOf("\n", lineStart);
+    const rawLine = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
     // 去除空白 / V8 优化：创建新字符串 / Trim whitespace (V8 optimization: create a new string)
-    const line = l.trim();
+    const line = rawLine.trim();
     if (!line) {
       // 空行 — 跳过 / Empty line - skip
-      continue;
-    }
-
-    if (line.startsWith("#")) {
+    } else if (line.startsWith("#")) {
       if (line.startsWith("#EXT")) {
         // 标签行 / Tag line
         const tag = parseTag(line, params);
@@ -304,15 +299,18 @@ function lexicalParser(text: string, params: ParseState): Line[] {
         }
       }
       // 注释行（##... 或其他）— 跳过 / Comment line (##... or other) - skip
-      continue;
+    } else {
+      // URI 行 / URI line
+      lines.push(line);
     }
-    // URI 行 / URI line
-    lines.push(line);
+
+    if (lineEnd === -1) break;
+    lineStart = lineEnd + 1;
   }
 
   // 验证第一行必须是 EXTM3U / Validate that the first line is EXTM3U
   if (lines.length === 0 || typeof lines[0] !== "object" || (lines[0] as Tag).name !== T.EXTM3U) {
-    utils.INVALIDPLAYLIST("The EXTM3U tag MUST be the first line.");
+    utils.INVALIDPLAYLIST("The EXTM3U tag MUST be the first line.", params.onError);
   }
 
   return lines;
@@ -444,7 +442,7 @@ function sameKey(key1: Key, key2: Key): boolean {
  * This allows O(1) lookup when attaching renditions to variants,
  * replacing the previous O(V × N) per-variant scan.
  */
-function buildMediaGroupIndex(lines: Line[]): Map<string, Map<string, Rendition[]>> {
+function buildMediaGroupIndex(lines: Line[], params: ParseState): Map<string, Map<string, Rendition[]>> {
   const index = new Map<string, Map<string, Rendition[]>>();
   for (const line of lines) {
     if (typeof line === "object" && line.name === T.EXT_X_MEDIA) {
@@ -452,7 +450,7 @@ function buildMediaGroupIndex(lines: Line[]): Map<string, Map<string, Rendition[
       const type = rendition.type;
       const groupId = rendition.groupId;
       if (!type || !groupId) {
-        utils.INVALIDPLAYLIST("EXT-X-MEDIA TYPE attribute is REQUIRED.");
+        utils.INVALIDPLAYLIST("EXT-X-MEDIA TYPE attribute is REQUIRED.", params.onError);
       }
       let typeMap = index.get(type);
       if (!typeMap) {
@@ -466,11 +464,11 @@ function buildMediaGroupIndex(lines: Line[]): Map<string, Map<string, Rendition[
       }
       // 验证唯一性 / 同一 GROUP 中 NAME 必须唯一 / Validate uniqueness (same GROUP, same NAME)
       if (group.some((r) => r.name === rendition.name)) {
-        utils.INVALIDPLAYLIST("All EXT-X-MEDIA tags in the same Group MUST have different NAME attributes.");
+        utils.INVALIDPLAYLIST("All EXT-X-MEDIA tags in the same Group MUST have different NAME attributes.", params.onError);
       }
       // 验证每组只能有一个 DEFAULT / Validate only one DEFAULT per group
       if (rendition.isDefault && group.some((r) => r.isDefault)) {
-        utils.INVALIDPLAYLIST("A Group MUST NOT have more than one member with a DEFAULT attribute of YES.");
+        utils.INVALIDPLAYLIST("A Group MUST NOT have more than one member with a DEFAULT attribute of YES.", params.onError);
       }
       group.push(rendition);
     }
@@ -502,7 +500,7 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
   // 预索引 EXT-X-MEDIA 标签为 Map<TYPE, Map<GROUP-ID, Rendition[]>>
   // 避免在 parseVariant 中进行 O(V×N) 扫描 / Pre-index EXT-X-MEDIA tags into Map<TYPE, Map<GROUP-ID, Rendition[]>>
   // This avoids O(V×N) scanning in parseVariant.
-  const mediaGroups = buildMediaGroupIndex(lines);
+  const mediaGroups = buildMediaGroupIndex(lines, params);
 
   let variantIsScored = false;
 
@@ -520,13 +518,13 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
     } else if (name === T.EXT_X_STREAM_INF) {
       const uriLine = lines[index + 1];
       if (typeof uriLine !== "string" || uriLine.startsWith("#")) {
-        utils.INVALIDPLAYLIST("EXT-X-STREAM-INF must be followed by a URI line");
+        utils.INVALIDPLAYLIST("EXT-X-STREAM-INF must be followed by a URI line", params.onError);
       }
       const variant = parseVariant(attributes, uriLine as string, false, params, mediaGroups);
       if (typeof variant.score === "number") {
         variantIsScored = true;
         if (variant.score < 0) {
-          utils.INVALIDPLAYLIST("SCORE attribute on EXT-X-STREAM-INF must be a positive decimal-floating-point number.");
+          utils.INVALIDPLAYLIST("SCORE attribute on EXT-X-STREAM-INF must be a positive decimal-floating-point number.", params.onError);
         }
       }
       playlist.variants.push(variant);
@@ -541,12 +539,12 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
         language: attributes["LANGUAGE"],
       };
       if (playlist.sessionDataList.some((item) => item.id === sessionData.id && item.language === sessionData.language)) {
-        utils.INVALIDPLAYLIST("A Playlist MUST NOT contain more than one EXT-X-SESSION-DATA tag with the same DATA-ID attribute and the same LANGUAGE attribute.");
+        utils.INVALIDPLAYLIST("A Playlist MUST NOT contain more than one EXT-X-SESSION-DATA tag with the same DATA-ID attribute and the same LANGUAGE attribute.", params.onError);
       }
       playlist.sessionDataList.push(sessionData);
     } else if (name === T.EXT_X_SESSION_KEY) {
       if (attributes["METHOD"] === "NONE") {
-        utils.INVALIDPLAYLIST("EXT-X-SESSION-KEY: The value of the METHOD attribute MUST NOT be NONE");
+        utils.INVALIDPLAYLIST("EXT-X-SESSION-KEY: The value of the METHOD attribute MUST NOT be NONE", params.onError);
       }
       const sessionKey: Key = {
         method: attributes["METHOD"],
@@ -556,21 +554,24 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
         formatVersion: attributes["KEYFORMATVERSIONS"],
       };
       if (playlist.sessionKeyList.some((item) => sameKey(item, sessionKey))) {
-        utils.INVALIDPLAYLIST("A Master Playlist MUST NOT contain more than one EXT-X-SESSION-KEY tag with the same METHOD, URI, IV, KEYFORMAT, and KEYFORMATVERSIONS attribute values.");
+        utils.INVALIDPLAYLIST(
+          "A Master Playlist MUST NOT contain more than one EXT-X-SESSION-KEY tag with the same METHOD, URI, IV, KEYFORMAT, and KEYFORMATVERSIONS attribute values.",
+          params.onError,
+        );
       }
       setCompatibleVersionOfKey(params, attributes);
       playlist.sessionKeyList.push(sessionKey);
     } else if (name === T.EXT_X_INDEPENDENT_SEGMENTS) {
       if (playlist.independentSegments) {
-        utils.INVALIDPLAYLIST("EXT-X-INDEPENDENT-SEGMENTS tag MUST NOT appear more than once in a Playlist");
+        utils.INVALIDPLAYLIST("EXT-X-INDEPENDENT-SEGMENTS tag MUST NOT appear more than once in a Playlist", params.onError);
       }
       playlist.independentSegments = true;
     } else if (name === T.EXT_X_START) {
       if (playlist.start) {
-        utils.INVALIDPLAYLIST("EXT-X-START tag MUST NOT appear more than once in a Playlist");
+        utils.INVALIDPLAYLIST("EXT-X-START tag MUST NOT appear more than once in a Playlist", params.onError);
       }
       if (typeof attributes["TIME-OFFSET"] !== "number") {
-        utils.INVALIDPLAYLIST("EXT-X-START: TIME-OFFSET attribute is REQUIRED");
+        utils.INVALIDPLAYLIST("EXT-X-START: TIME-OFFSET attribute is REQUIRED", params.onError);
       }
       playlist.start = {
         offset: attributes["TIME-OFFSET"],
@@ -588,7 +589,7 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
   if (variantIsScored) {
     for (const variant of playlist.variants) {
       if (typeof variant.score !== "number") {
-        utils.INVALIDPLAYLIST("If any Variant Stream contains the SCORE attribute, then all Variant Streams in the Master Playlist SHOULD have a SCORE attribute");
+        utils.INVALIDPLAYLIST("If any Variant Stream contains the SCORE attribute, then all Variant Streams in the Master Playlist SHOULD have a SCORE attribute", params.onError);
       }
     }
   }
@@ -598,7 +599,7 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
     for (const variant of playlist.variants) {
       const cc = variant.closedCaptions;
       if (cc && cc.length > 0) {
-        utils.INVALIDPLAYLIST("If there is a variant with CLOSED-CAPTIONS attribute of NONE, all EXT-X-STREAM-INF tags MUST have this attribute with a value of NONE");
+        utils.INVALIDPLAYLIST("If there is a variant with CLOSED-CAPTIONS attribute of NONE, all EXT-X-STREAM-INF tags MUST have this attribute with a value of NONE", params.onError);
       }
     }
   }
@@ -615,7 +616,20 @@ function parseMasterPlaylist(lines: Line[], params: ParseState): MasterPlaylist 
  *
  * Parses an EXT-X-DATERANGE tag's attributes into a DateRange object.
  */
-function parseDateRange(attributes: TagAttributes): DateRange {
+function parseDateRange(attributes: TagAttributes, params: ParseState): DateRange {
+  const id = attributes["ID"];
+  const start = attributes["START-DATE"];
+  const end = attributes["END-DATE"];
+  if (typeof id !== "string" || id.length === 0) {
+    utils.INVALIDPLAYLIST("EXT-X-DATERANGE: ID attribute is REQUIRED", params.onError);
+  }
+  if (!(start instanceof Date) || Number.isNaN(start.getTime())) {
+    utils.INVALIDPLAYLIST("EXT-X-DATERANGE: START-DATE attribute is REQUIRED and must be a valid date", params.onError);
+  }
+  if (end !== undefined && (!(end instanceof Date) || Number.isNaN(end.getTime()))) {
+    utils.INVALIDPLAYLIST("EXT-X-DATERANGE: END-DATE must be a valid date", params.onError);
+  }
+
   const attrs: TagAttributes = {};
   for (const key of Object.keys(attributes)) {
     if (key.startsWith("SCTE35-") || key.startsWith("X-")) {
@@ -623,11 +637,11 @@ function parseDateRange(attributes: TagAttributes): DateRange {
     }
   }
   return {
-    id: attributes["ID"],
+    id,
     classId: attributes["CLASS"],
-    start: attributes["START-DATE"],
+    start,
     cue: attributes["CUE"],
-    end: attributes["END-DATE"],
+    end,
     duration: attributes["DURATION"],
     plannedDuration: attributes["PLANNED-DURATION"],
     endOnNext: attributes["END-ON-NEXT"],
@@ -660,8 +674,8 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
       if (!Number.isInteger(extinf.duration) && params.compatibleVersion < 3) {
         params.compatibleVersion = 3;
       }
-      if (Math.round(extinf.duration) > params.targetDuration) {
-        utils.INVALIDPLAYLIST("EXTINF duration, when rounded to the nearest integer, MUST be less than or equal to the target duration");
+      if (params.targetDuration > 0 && Math.round(extinf.duration) > params.targetDuration) {
+        utils.INVALIDPLAYLIST("EXTINF duration, when rounded to the nearest integer, MUST be less than or equal to the target duration", params.onError);
       }
       segment.duration = extinf.duration;
       segment.title = extinf.title;
@@ -672,7 +686,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
       segment.byterange = value as Byterange;
     } else if (name === T.EXT_X_DISCONTINUITY) {
       if (segment.parts && segment.parts.length > 0) {
-        utils.INVALIDPLAYLIST("EXT-X-DISCONTINUITY must appear before the first EXT-X-PART tag of the Parent Segment.");
+        utils.INVALIDPLAYLIST("EXT-X-DISCONTINUITY must appear before the first EXT-X-PART tag of the Parent Segment.", params.onError);
       }
       segment.discontinuity = true;
     } else if (name === T.EXT_X_GAP) {
@@ -682,7 +696,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
       segment.gap = true;
     } else if (name === T.EXT_X_KEY) {
       if (segment.parts && segment.parts.length > 0) {
-        utils.INVALIDPLAYLIST("EXT-X-KEY must appear before the first EXT-X-PART tag of the Parent Segment.");
+        utils.INVALIDPLAYLIST("EXT-X-KEY must appear before the first EXT-X-PART tag of the Parent Segment.", params.onError);
       }
       setCompatibleVersionOfKey(params, attributes);
       segment.key = {
@@ -694,7 +708,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
       };
     } else if (name === T.EXT_X_MAP) {
       if (segment.parts && segment.parts.length > 0) {
-        utils.INVALIDPLAYLIST("EXT-X-MAP must appear before the first EXT-X-PART tag of the Parent Segment.");
+        utils.INVALIDPLAYLIST("EXT-X-MAP must appear before the first EXT-X-PART tag of the Parent Segment.", params.onError);
       }
       if (params.compatibleVersion < 5) {
         params.compatibleVersion = 5;
@@ -709,7 +723,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
     } else if (name === T.EXT_X_DEVICE_TIME) {
       segment.deviceTime = value as string;
     } else if (name === T.EXT_X_DATERANGE) {
-      segment.dateRange = parseDateRange(attributes);
+      segment.dateRange = (lines[i] as Tag).dateRange!;
     } else if (name === T.EXT_X_CUE_OUT) {
       segment.markers!.push({
         type: "OUT",
@@ -724,11 +738,11 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
         value: value as string,
       });
     } else if (name === T.EXT_X_PRELOAD_HINT && !attributes["TYPE"]) {
-      utils.INVALIDPLAYLIST("EXT-X-PRELOAD-HINT: TYPE attribute is mandatory");
+      utils.INVALIDPLAYLIST("EXT-X-PRELOAD-HINT: TYPE attribute is mandatory", params.onError);
     } else if (name === T.EXT_X_PRELOAD_HINT && attributes["TYPE"] === "PART" && partHint) {
-      utils.INVALIDPLAYLIST("Servers should not add more than one EXT-X-PRELOAD-HINT tag with the same TYPE attribute to a Playlist.");
+      utils.INVALIDPLAYLIST("Servers should not add more than one EXT-X-PRELOAD-HINT tag with the same TYPE attribute to a Playlist.", params.onError);
     } else if ((name === T.EXT_X_PART || name === T.EXT_X_PRELOAD_HINT) && !attributes["URI"]) {
-      utils.INVALIDPLAYLIST("EXT-X-PART / EXT-X-PRELOAD-HINT: URI attribute is mandatory");
+      utils.INVALIDPLAYLIST("EXT-X-PART / EXT-X-PRELOAD-HINT: URI attribute is mandatory", params.onError);
     } else if (name === T.EXT_X_PRELOAD_HINT && attributes["TYPE"] === "MAP") {
       params.hasMap = true;
       segment.map = {
@@ -741,7 +755,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
       };
     } else if (name === T.EXT_X_PART || (name === T.EXT_X_PRELOAD_HINT && attributes["TYPE"] === "PART")) {
       if (name === T.EXT_X_PART && !attributes["DURATION"]) {
-        utils.INVALIDPLAYLIST("EXT-X-PART: DURATION attribute is mandatory");
+        utils.INVALIDPLAYLIST("EXT-X-PART: DURATION attribute is mandatory", params.onError);
       }
       if (name === T.EXT_X_PRELOAD_HINT) {
         partHint = true;
@@ -761,7 +775,7 @@ function parseSegment(lines: Line[], uri: string, start: number, end: number, me
         gap: attributes["GAP"],
       };
       if (segment.gap && !partialSegment.gap) {
-        utils.INVALIDPLAYLIST("Partial segments must have GAP=YES if they are in a gap (EXT-X-GAP)");
+        utils.INVALIDPLAYLIST("Partial segments must have GAP=YES if they are in a gap (EXT-X-GAP)", params.onError);
       }
       segment.parts!.push(partialSegment);
     }
@@ -786,9 +800,9 @@ function parsePrefetchSegment(lines: Line[], uri: string, start: number, end: nu
     const { name, attributes } = lines[i] as Tag;
 
     if (name === T.EXTINF) {
-      utils.INVALIDPLAYLIST("A prefetch segment must not be advertised with an EXTINF tag.");
+      utils.INVALIDPLAYLIST("A prefetch segment must not be advertised with an EXTINF tag.", params.onError);
     } else if (name === T.EXT_X_DISCONTINUITY) {
-      utils.INVALIDPLAYLIST("A prefetch segment must not be advertised with an EXT-X-DISCONTINUITY tag.");
+      utils.INVALIDPLAYLIST("A prefetch segment must not be advertised with an EXT-X-DISCONTINUITY tag.", params.onError);
     } else if (name === T.EXT_X_PREFETCH_DISCONTINUITY) {
       segment.discontinuity = true;
     } else if (name === T.EXT_X_KEY) {
@@ -801,7 +815,7 @@ function parsePrefetchSegment(lines: Line[], uri: string, start: number, end: nu
         formatVersion: attributes["KEYFORMATVERSIONS"],
       };
     } else if (name === T.EXT_X_MAP) {
-      utils.INVALIDPLAYLIST("Prefetch segments must not be advertised with an EXT-X-MAP tag.");
+      utils.INVALIDPLAYLIST("Prefetch segments must not be advertised with an EXT-X-MAP tag.", params.onError);
     }
   }
 
@@ -818,6 +832,7 @@ function addSegment(
   playlist: MediaPlaylist,
   segment: Segment,
   discontinuitySequence: number,
+  params: ParseState,
   currentKey?: Key | null,
   currentMap?: MediaInitializationSection | null,
 ): [number, Key | null, MediaInitializationSection | null] {
@@ -846,10 +861,10 @@ function addSegment(
       if (prevSegment.byterange && prevSegment.uri === uri) {
         byterange.offset = prevSegment.byterange.offset + prevSegment.byterange.length;
       } else {
-        utils.INVALIDPLAYLIST("If offset of EXT-X-BYTERANGE is not present, a previous Media Segment MUST be a sub-range of the same media resource");
+        utils.INVALIDPLAYLIST("If offset of EXT-X-BYTERANGE is not present, a previous Media Segment MUST be a sub-range of the same media resource", params.onError);
       }
     } else {
-      utils.INVALIDPLAYLIST("If offset of EXT-X-BYTERANGE is not present, a previous Media Segment MUST appear in the Playlist file");
+      utils.INVALIDPLAYLIST("If offset of EXT-X-BYTERANGE is not present, a previous Media Segment MUST appear in the Playlist file", params.onError);
     }
   }
 
@@ -861,25 +876,24 @@ function addSegment(
 /**
  * 验证所有片段的 DateRange 约束。
  *
- * Validates DateRange constraints across all segments.
+ * Validates DateRange constraints across the full playlist.
  */
-function checkDateRange(segments: Segment[]) {
+function checkDateRange(dateRanges: DateRange[], segments: Segment[], params: ParseState) {
   const earliestDates = new Map<string, Date>();
   const rangeList = new Map<string, Array<{ start: number; end: number }>>();
-  let hasDateRange = false;
-  let hasProgramDateTime = false;
+  const hasProgramDateTime = segments.some((segment) => Boolean(segment.programDateTime));
+  const hasDateRange = dateRanges.some((dateRange) => Boolean(dateRange.start));
 
-  for (let i = segments.length - 1; i >= 0; i--) {
-    const { programDateTime, dateRange } = segments[i];
-    if (programDateTime) {
-      hasProgramDateTime = true;
-    }
-    if (dateRange && dateRange.start) {
-      hasDateRange = true;
+  for (let i = dateRanges.length - 1; i >= 0; i--) {
+    const dateRange = dateRanges[i];
+    if (dateRange.start) {
+      if (dateRange.endOnNext && !dateRange.classId) {
+        utils.INVALIDPLAYLIST("An EXT-X-DATERANGE with END-ON-NEXT=YES must have a CLASS attribute.", params.onError);
+      }
 
       // END-ON-NEXT 不能与 DURATION 或 END-DATE 共存 / END-ON-NEXT cannot coexist with DURATION or END-DATE
       if (dateRange.endOnNext && (dateRange.end || dateRange.duration)) {
-        utils.INVALIDPLAYLIST("An EXT-X-DATERANGE tag with an END-ON-NEXT=YES attribute MUST NOT contain DURATION or END-DATE attributes.");
+        utils.INVALIDPLAYLIST("An EXT-X-DATERANGE tag with an END-ON-NEXT=YES attribute MUST NOT contain DURATION or END-DATE attributes.", params.onError);
       }
 
       const start = dateRange.start.getTime();
@@ -888,7 +902,7 @@ function checkDateRange(segments: Segment[]) {
       // END-DATE 必须等于 START-DATE + DURATION / END-DATE must equal START-DATE + DURATION
       if (dateRange.end && dateRange.duration) {
         if (start + duration * 1000 !== dateRange.end.getTime()) {
-          utils.INVALIDPLAYLIST("END-DATE MUST be equal to the value of the START-DATE attribute plus the value of the DURATION");
+          utils.INVALIDPLAYLIST("END-DATE MUST be equal to the value of the START-DATE attribute plus the value of the DURATION", params.onError);
         }
       }
 
@@ -907,7 +921,7 @@ function checkDateRange(segments: Segment[]) {
         if (range) {
           for (const entry of range) {
             if ((entry.start <= start && entry.end > start) || (entry.start >= start && entry.start < end)) {
-              utils.INVALIDPLAYLIST("DATERANGE tags with the same CLASS should not overlap");
+              utils.INVALIDPLAYLIST("DATERANGE tags with the same CLASS should not overlap", params.onError);
             }
           }
           range.push({ start, end });
@@ -920,7 +934,7 @@ function checkDateRange(segments: Segment[]) {
 
   // 如果存在任何 DateRange，则必须至少有一个 PROGRAM-DATE-TIME / If any DateRange exists, there must be at least one PROGRAM-DATE-TIME
   if (hasDateRange && !hasProgramDateTime) {
-    utils.INVALIDPLAYLIST("If a Playlist contains an EXT-X-DATERANGE tag, it MUST also contain at least one EXT-X-PROGRAM-DATE-TIME tag.");
+    utils.INVALIDPLAYLIST("If a Playlist contains an EXT-X-DATERANGE tag, it MUST also contain at least one EXT-X-PROGRAM-DATE-TIME tag.", params.onError);
   }
 }
 
@@ -929,45 +943,45 @@ function checkDateRange(segments: Segment[]) {
  *
  * Validates LL-HLS (Low-Latency HLS) compatibility constraints.
  */
-function checkLowLatencyCompatibility(playlist: MediaPlaylist, containsParts: boolean) {
+function checkLowLatencyCompatibility(playlist: MediaPlaylist, containsParts: boolean, params: ParseState) {
   const { lowLatencyCompatibility, targetDuration, partTargetDuration } = playlist;
   const { canSkipUntil, holdBack, partHoldBack } = lowLatencyCompatibility!;
 
   // Skip 边界必须至少为目标时长的 6 倍 / Skip boundary must be at least 6x target duration
   // https://datatracker.ietf.org/doc/html/rfc8216#section-4.3.3.1
   if (canSkipUntil !== undefined && canSkipUntil < targetDuration! * 6) {
-    utils.INVALIDPLAYLIST("The Skip Boundary must be at least six times the EXT-X-TARGETDURATION.");
+    utils.INVALIDPLAYLIST("The Skip Boundary must be at least six times the EXT-X-TARGETDURATION.", params.onError);
   }
 
   // HOLD-BACK 必须至少为目标时长的 3 倍 / HOLD-BACK must be at least 3x target duration
   if (holdBack !== undefined && holdBack < targetDuration! * 3) {
-    utils.INVALIDPLAYLIST("HOLD-BACK must be at least three times the EXT-X-TARGETDURATION.");
+    utils.INVALIDPLAYLIST("HOLD-BACK must be at least three times the EXT-X-TARGETDURATION.", params.onError);
   }
 
   if (containsParts) {
     if (partTargetDuration === undefined) {
-      utils.INVALIDPLAYLIST("EXT-X-PART-INF is required if a Playlist contains one or more EXT-X-PART tags");
+      utils.INVALIDPLAYLIST("EXT-X-PART-INF is required if a Playlist contains one or more EXT-X-PART tags", params.onError);
     }
     if (partHoldBack === undefined) {
-      utils.INVALIDPLAYLIST("PART-HOLD-BACK attribute is mandatory");
+      utils.INVALIDPLAYLIST("PART-HOLD-BACK attribute is mandatory", params.onError);
     }
-    if (partHoldBack !== undefined && partHoldBack < partTargetDuration!) {
-      utils.INVALIDPLAYLIST("PART-HOLD-BACK must be at least PART-TARGET");
+    if (partHoldBack !== undefined && partTargetDuration !== undefined && partHoldBack < partTargetDuration) {
+      utils.INVALIDPLAYLIST("PART-HOLD-BACK must be at least PART-TARGET", params.onError);
     }
 
     // 验证部分片段的时长 / Validate partial segment durations
     for (const [segmentIndex, { parts }] of playlist.segments.entries()) {
       if (!parts || parts.length === 0) continue;
       if (segmentIndex < playlist.segments.length - 3) {
-        utils.INVALIDPLAYLIST("Remove EXT-X-PART tags from the Playlist after they are greater than three target durations from the end of the Playlist.");
+        utils.INVALIDPLAYLIST("Remove EXT-X-PART tags from the Playlist after they are greater than three target durations from the end of the Playlist.", params.onError);
       }
       for (const [partIndex, { duration }] of parts.entries()) {
         if (duration === undefined) continue;
         if (duration > partTargetDuration!) {
-          utils.INVALIDPLAYLIST("PART-TARGET is the maximum duration of any Partial Segment");
+          utils.INVALIDPLAYLIST("PART-TARGET is the maximum duration of any Partial Segment", params.onError);
         }
         if (partIndex < parts.length - 1 && duration < partTargetDuration! * 0.85) {
-          utils.INVALIDPLAYLIST("All Partial Segments except the last part of a segment must have a duration of at least 85% of PART-TARGET");
+          utils.INVALIDPLAYLIST("All Partial Segments except the last part of a segment must have a duration of at least 85% of PART-TARGET", params.onError);
         }
       }
     }
@@ -1011,18 +1025,16 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
     if (typeof line === "string") {
       // URI 行 — 完成当前片段 / URI line - finalize the current segment
       if (segmentStart === -1) {
-        utils.INVALIDPLAYLIST("A URI line is not preceded by any segment tags");
-      }
-      if (!playlist.targetDuration) {
-        utils.INVALIDPLAYLIST("The EXT-X-TARGETDURATION tag is REQUIRED");
+        utils.INVALIDPLAYLIST("A URI line is not preceded by any segment tags", params.onError);
+        continue;
       }
       if (prefetchFound) {
-        utils.INVALIDPLAYLIST("These segments must appear after all complete segments.");
+        utils.INVALIDPLAYLIST("These segments must appear after all complete segments.", params.onError);
       }
 
       const segment = parseSegment(lines, line, segmentStart, index - 1, mediaSequence++, discontinuitySequence, params);
 
-      const [newDiscSeq, newKey, newMap] = addSegment(playlist, segment, discontinuitySequence, currentKey, currentMap);
+      const [newDiscSeq, newKey, newMap] = addSegment(playlist, segment, discontinuitySequence, params, currentKey, currentMap);
       discontinuitySequence = newDiscSeq;
       currentKey = newKey;
       currentMap = newMap;
@@ -1040,7 +1052,8 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
 
     // 在播放列表级别处理 EXT-X-DATERANGE / 在分类分段之前 / Handle EXT-X-DATERANGE at playlist level (before category segmentation)
     if (name === T.EXT_X_DATERANGE) {
-      const dateRange = parseDateRange(attributes);
+      const dateRange = parseDateRange(attributes, params);
+      line.dateRange = dateRange;
       playlist.dateRanges.push(dateRange);
     }
 
@@ -1055,13 +1068,18 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       if (playlist.version === undefined) {
         playlist.version = value as number;
       } else {
-        utils.INVALIDPLAYLIST("A Playlist file MUST NOT contain more than one EXT-X-VERSION tag.");
+        utils.INVALIDPLAYLIST("A Playlist file MUST NOT contain more than one EXT-X-VERSION tag.", params.onError);
       }
     } else if (name === T.EXT_X_TARGETDURATION) {
+      if (!Number.isInteger(value) || (value as number) <= 0) {
+        utils.INVALIDPLAYLIST("EXT-X-TARGETDURATION must be a positive integer.", params.onError);
+      }
       playlist.targetDuration = params.targetDuration = value as number;
+    } else if (name === T.EXT_X_ALLOW_CACHE) {
+      playlist.allowCache = value === "YES";
     } else if (name === T.EXT_X_MEDIA_SEQUENCE) {
       if (playlist.segments.length > 0) {
-        utils.INVALIDPLAYLIST("The EXT-X-MEDIA-SEQUENCE tag MUST appear before the first Media Segment in the Playlist.");
+        utils.INVALIDPLAYLIST("The EXT-X-MEDIA-SEQUENCE tag MUST appear before the first Media Segment in the Playlist.", params.onError);
       }
       playlist.mediaSequenceBase = value as number;
       mediaSequence = value as number;
@@ -1070,10 +1088,10 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       playlist.bitrate = value as number;
     } else if (name === T.EXT_X_DISCONTINUITY_SEQUENCE) {
       if (playlist.segments.length > 0) {
-        utils.INVALIDPLAYLIST("The EXT-X-DISCONTINUITY-SEQUENCE tag MUST appear before the first Media Segment in the Playlist.");
+        utils.INVALIDPLAYLIST("The EXT-X-DISCONTINUITY-SEQUENCE tag MUST appear before the first Media Segment in the Playlist.", params.onError);
       }
       if (segmentStart !== -1) {
-        utils.INVALIDPLAYLIST("The EXT-X-DISCONTINUITY-SEQUENCE tag MUST appear before any EXT-X-DISCONTINUITY tag.");
+        utils.INVALIDPLAYLIST("The EXT-X-DISCONTINUITY-SEQUENCE tag MUST appear before any EXT-X-DISCONTINUITY tag.", params.onError);
       }
       playlist.discontinuitySequenceBase = value as number;
       discontinuitySequence = value as number;
@@ -1088,15 +1106,15 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       playlist.isIFrame = true;
     } else if (name === T.EXT_X_INDEPENDENT_SEGMENTS) {
       if (playlist.independentSegments) {
-        utils.INVALIDPLAYLIST("EXT-X-INDEPENDENT-SEGMENTS tag MUST NOT appear more than once in a Playlist");
+        utils.INVALIDPLAYLIST("EXT-X-INDEPENDENT-SEGMENTS tag MUST NOT appear more than once in a Playlist", params.onError);
       }
       playlist.independentSegments = true;
     } else if (name === T.EXT_X_START) {
       if (playlist.start) {
-        utils.INVALIDPLAYLIST("EXT-X-START tag MUST NOT appear more than once in a Playlist");
+        utils.INVALIDPLAYLIST("EXT-X-START tag MUST NOT appear more than once in a Playlist", params.onError);
       }
       if (typeof attributes["TIME-OFFSET"] !== "number") {
-        utils.INVALIDPLAYLIST("EXT-X-START: TIME-OFFSET attribute is REQUIRED");
+        utils.INVALIDPLAYLIST("EXT-X-START: TIME-OFFSET attribute is REQUIRED", params.onError);
       }
       playlist.start = {
         offset: attributes["TIME-OFFSET"],
@@ -1104,7 +1122,7 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       };
     } else if (name === T.EXT_X_SERVER_CONTROL) {
       if (!attributes["CAN-BLOCK-RELOAD"]) {
-        utils.INVALIDPLAYLIST("EXT-X-SERVER-CONTROL: CAN-BLOCK-RELOAD=YES is mandatory for Low-Latency HLS");
+        utils.INVALIDPLAYLIST("EXT-X-SERVER-CONTROL: CAN-BLOCK-RELOAD=YES is mandatory for Low-Latency HLS", params.onError);
       }
       playlist.lowLatencyCompatibility = {
         canBlockReload: attributes["CAN-BLOCK-RELOAD"],
@@ -1114,15 +1132,15 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       };
     } else if (name === T.EXT_X_PART_INF) {
       if (!attributes["PART-TARGET"]) {
-        utils.INVALIDPLAYLIST("EXT-X-PART-INF: PART-TARGET attribute is mandatory");
+        utils.INVALIDPLAYLIST("EXT-X-PART-INF: PART-TARGET attribute is mandatory", params.onError);
       }
       playlist.partTargetDuration = attributes["PART-TARGET"];
     } else if (name === T.EXT_X_RENDITION_REPORT) {
       if (!attributes["URI"]) {
-        utils.INVALIDPLAYLIST("EXT-X-RENDITION-REPORT: URI attribute is mandatory");
+        utils.INVALIDPLAYLIST("EXT-X-RENDITION-REPORT: URI attribute is mandatory", params.onError);
       }
       if (/^[a-z]+:/i.test(attributes["URI"])) {
-        utils.INVALIDPLAYLIST("EXT-X-RENDITION-REPORT: URI must be relative to the playlist uri");
+        utils.INVALIDPLAYLIST("EXT-X-RENDITION-REPORT: URI must be relative to the playlist uri", params.onError);
       }
       playlist.renditionReports.push({
         uri: attributes["URI"],
@@ -1131,7 +1149,7 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
       });
     } else if (name === T.EXT_X_SKIP) {
       if (!attributes["SKIPPED-SEGMENTS"]) {
-        utils.INVALIDPLAYLIST("EXT-X-SKIP: SKIPPED-SEGMENTS attribute is mandatory");
+        utils.INVALIDPLAYLIST("EXT-X-SKIP: SKIPPED-SEGMENTS attribute is mandatory", params.onError);
       }
       if (params.compatibleVersion < 9) {
         params.compatibleVersion = 9;
@@ -1158,25 +1176,32 @@ function parseMediaPlaylist(lines: Line[], params: ParseState): MediaPlaylist {
     }
   }
 
+  if (playlist.targetDuration === undefined) {
+    utils.INVALIDPLAYLIST("The EXT-X-TARGETDURATION tag is REQUIRED", params.onError);
+  }
+
   // 处理尾部片段 / 末尾没有 URI 行 / Handle trailing segments (no URI line at end)
   if (segmentStart !== -1) {
     const segment = parseSegment(lines, "", segmentStart, lines.length - 1, mediaSequence++, discontinuitySequence, params);
     const { parts } = segment;
     if (parts && parts.length > 0 && !playlist.endlist && !parts[parts.length - 1]?.hint) {
-      utils.INVALIDPLAYLIST("If the Playlist contains EXT-X-PART tags and does not contain an EXT-X-ENDLIST tag, the Playlist must contain an EXT-X-PRELOAD-HINT tag with a TYPE=PART attribute");
+      utils.INVALIDPLAYLIST(
+        "If the Playlist contains EXT-X-PART tags and does not contain an EXT-X-ENDLIST tag, the Playlist must contain an EXT-X-PRELOAD-HINT tag with a TYPE=PART attribute",
+        params.onError,
+      );
     }
-    addSegment(playlist, segment, discontinuitySequence, currentKey, currentMap);
+    addSegment(playlist, segment, discontinuitySequence, params, currentKey, currentMap);
     if (!containsParts && segment.parts && segment.parts.length > 0) {
       containsParts = true;
     }
   }
 
   // 验证 DateRange 约束 / Validate DateRanges
-  checkDateRange(playlist.segments);
+  checkDateRange(playlist.dateRanges, playlist.segments, params);
 
   // 验证 LL-HLS 兼容性 / Validate LL-HLS compatibility
   if (playlist.lowLatencyCompatibility) {
-    checkLowLatencyCompatibility(playlist, containsParts);
+    checkLowLatencyCompatibility(playlist, containsParts, params);
   }
 
   return playlist;
@@ -1205,11 +1230,11 @@ function semanticParser(lines: Line[], params: ParseState): MasterPlaylist | Med
   }
 
   // 验证协议版本兼容性 / Validate protocol version compatibility
-  // 仅当存在显式 EXT-X-VERSION 标签且版本过低时才抛出异常 / Only throw if an explicit EXT-X-VERSION tag is present and is too low.
+  // 仅当存在显式 EXT-X-VERSION 标签且版本过低时报告诊断 / Report when an explicit version tag is too low.
   // 如果没有版本标签，为互操作性接受播放列表 / If no version tag is specified, we accept the playlist for interoperability.
   if (params.compatibleVersion > 1) {
     if (playlist.version !== undefined && playlist.version !== null && playlist.version < params.compatibleVersion) {
-      utils.INVALIDPLAYLIST(`EXT-X-VERSION needs to be ${params.compatibleVersion} or higher.`);
+      utils.INVALIDPLAYLIST(`EXT-X-VERSION needs to be ${params.compatibleVersion} or higher.`, params.onError);
     }
   }
 
@@ -1312,9 +1337,10 @@ function resolvePlaylistUris(playlist: MasterPlaylist | MediaPlaylist, baseUri: 
  * @param text - The raw M3U8 playlist content as a string
  * @param options - Optional parsing options
  * @param options.uri - Base URI for resolving relative URLs in the playlist
+ * @param options.onError - Callback for invalid playlist diagnostics
  * @returns A structured MasterPlaylist or MediaPlaylist object
- *
- * @throws {InvalidPlaylistError} If the playlist violates RFC 8216 syntax rules
+ * @remarks Invalid input is reported through `onError` and `console.warn`;
+ * parsing continues and returns the available partial playlist.
  *
  * @example
  * ```typescript
@@ -1344,6 +1370,7 @@ function parser(text: string, options?: ParserOptions): MasterPlaylist | MediaPl
     isClosedCaptionsNone: false,
     hash: {},
     customParsers: options?.customTagParsers,
+    onError: options?.onError,
   };
 
   const lines = lexicalParser(text, params);

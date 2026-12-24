@@ -37,6 +37,12 @@ export const EXTM3U = "EXTM3U";
  */
 export const EXT_X_VERSION = "EXT-X-VERSION";
 /**
+ * Legacy cache control directive.
+ *
+ * Deprecated by RFC 8216; retained for compatibility with older playlists.
+ */
+export const EXT_X_ALLOW_CACHE = "EXT-X-ALLOW-CACHE";
+/**
  * 内容转向服务器配置
  *
  * Content Steering server URI.

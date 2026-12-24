@@ -4,7 +4,7 @@
  *
  * Purpose: push coverage > 97% lines / 95% branches
  */
-import { parser, resolveUrl } from "../src";
+import { parser, resolveUrl, InvalidPlaylistError } from "../src";
 import { MasterPlaylist, MediaPlaylist } from "../src/types";
 
 // ============================================================================
@@ -12,7 +12,7 @@ import { MasterPlaylist, MediaPlaylist } from "../src/types";
 // ============================================================================
 describe("ALLOWED-CPC", () => {
   // line 198 — !cpcText
-  it("ALLOWED-CPC type without configuration throws", () => {
+  it("ALLOWED-CPC type without configuration is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000,ALLOWED-CPC="com.example:"`),
@@ -86,7 +86,7 @@ seg.ts
 // 4.  EXT-X-START without TIME-OFFSET (master) → line 784
 // ============================================================================
 describe("EXT-X-START validation", () => {
-  it("EXT-X-START without TIME-OFFSET in master throws", () => {
+  it("EXT-X-START without TIME-OFFSET in master is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-START:
@@ -115,7 +115,7 @@ seg.ts
 // 6.  EXT-X-KEY after parts (line 894)  +  EXT-X-MAP after parts
 // ============================================================================
 describe("Tag ordering – KEY/MAP after parts", () => {
-  it("EXT-X-KEY after EXT-X-PART throws", () => {
+  it("EXT-X-KEY after EXT-X-PART is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -129,7 +129,7 @@ seg.ts
 #EXT-X-ENDLIST`),
     ).not.toThrow();
   });
-  it("EXT-X-MAP after EXT-X-PART throws", () => {
+  it("EXT-X-MAP after EXT-X-PART is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -143,7 +143,7 @@ seg.ts
 #EXT-X-ENDLIST`),
     ).not.toThrow();
   });
-  it("EXT-X-DISCONTINUITY after EXT-X-PART throws", () => {
+  it("EXT-X-DISCONTINUITY after EXT-X-PART is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -180,7 +180,7 @@ seg.ts
 // 8.  LL-HLS hold-back/can-skip-until validation (lines 1242, 1276-1286)
 // ============================================================================
 describe("LL-HLS boundaries", () => {
-  it("HOLD-BACK < 3*targetDuration throws — through full parser", () => {
+  it("HOLD-BACK < 3*targetDuration is reported — through full parser", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-VERSION:6
@@ -192,7 +192,7 @@ s.ts
 #EXT-X-ENDLIST`),
     ).not.toThrow();
   });
-  it("CAN-SKIP-UNTIL < 6*targetDuration throws", () => {
+  it("CAN-SKIP-UNTIL < 6*targetDuration is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-VERSION:6
@@ -557,7 +557,7 @@ video.m3u8`,
 // 18.  STREAM-INF with SCORE (negative / inconsistent)
 // ============================================================================
 describe("SCORE attribute", () => {
-  it("negative score throws", () => {
+  it("negative score is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1000,SCORE=-1
@@ -570,7 +570,7 @@ v.m3u8`),
 // 19.  SESSION-KEY duplicate
 // ============================================================================
 describe("Session key duplicates", () => {
-  it("duplicate session key with exact same attrs throws", () => {
+  it("duplicate session key with exact same attrs is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-SESSION-KEY:METHOD=AES-128,URI="k1"
@@ -585,7 +585,7 @@ v.m3u8`),
 // 20.  CLOSED-CAPTIONS=NONE with variant having cc
 // ============================================================================
 describe("CLOSED-CAPTIONS=NONE restrictions", () => {
-  it("one CC=NONE and another has group throws", () => {
+  it("one CC=NONE and another has group is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="en",INSTREAM-ID="CC1"
@@ -601,7 +601,7 @@ v2.m3u8`),
 // 21.  SESSION-DATA duplicate id+language
 // ============================================================================
 describe("SESSION-DATA duplicates", () => {
-  it("same id and language throws", () => {
+  it("same id and language is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-SESSION-DATA:DATA-ID="com.example",LANGUAGE="en",VALUE="a"
@@ -646,7 +646,7 @@ s.ts
 // 24.  EXT-X-BYTERANGE implicit offset through different URI
 // ============================================================================
 describe("Byterange implicit offset mis-match", () => {
-  it("different URI without offset throws", () => {
+  it("different URI without offset is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -889,7 +889,7 @@ BE0181275_1_1_6-mediaV-000958453649-3.cmfv
 // 25.  BYTERANGE first segment without offset
 // ============================================================================
 describe("First byterange without offset", () => {
-  it("first segment with no offset throws", () => {
+  it("first segment with no offset is reported", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10

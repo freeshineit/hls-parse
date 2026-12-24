@@ -6,10 +6,10 @@ module.exports = {
   collectCoverageFrom: ["src/**/*.ts", "!src/index.ts"],
   coverageThreshold: {
     global: {
-      branches: 94,
-      functions: 95,
-      lines: 98,
-      statements: 96,
+      branches: 99,
+      functions: 99,
+      lines: 99,
+      statements: 99,
     },
   },
   transform: {

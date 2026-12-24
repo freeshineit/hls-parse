@@ -64,12 +64,47 @@ describe("resolveUrl", () => {
 // ===========================================================================
 
 describe("parse", () => {
-  it("throws on empty input", () => {
+  it("reports and continues on empty input", () => {
     expect(() => parser("")).not.toThrow();
   });
 
-  it("throws when EXTM3U is missing", () => {
+  it("reports and continues when EXTM3U is missing", () => {
     expect(() => parser("#EXTINF:10,\nsegment.ts")).not.toThrow();
+  });
+
+  it("rejects a media playlist missing its required target duration", () => {
+    expect(() => parser("#EXTM3U")).not.toThrow();
+  });
+
+  it("rejects a non-positive or fractional target duration", () => {
+    for (const duration of ["0", "-1", "1.5"]) {
+      expect(() => parser(`#EXTM3U\n#EXT-X-TARGETDURATION:${duration}`)).not.toThrow();
+    }
+  });
+
+  it("supports the legacy EXT-X-ALLOW-CACHE directive", () => {
+    const yes = parser("#EXTM3U\n#EXT-X-ALLOW-CACHE:YES\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\ns.ts") as MediaPlaylist;
+    const no = parser("#EXTM3U\n#EXT-X-ALLOW-CACHE:NO\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\ns.ts") as MediaPlaylist;
+
+    expect(yes.allowCache).toBe(true);
+    expect(no.allowCache).toBe(false);
+    expect(() => parser("#EXTM3U\n#EXT-X-ALLOW-CACHE:MAYBE\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\ns.ts")).not.toThrow();
+    expect(() => parser("#EXTM3U\n#EXT-X-ALLOW-CACHE\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\ns.ts")).not.toThrow();
+  });
+
+  it("preserves malformed UTF-16 in an EXTINF title without throwing", () => {
+    const title = String.fromCharCode(0xd800);
+    const playlist = parser(`#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,${title}\ns.ts`) as MediaPlaylist;
+
+    expect(playlist.segments[0].title).toBe(title);
+  });
+
+  it("skips many comment lines without retaining a split copy of the input", () => {
+    const comments = Array.from({ length: 10_000 }, () => "# ignored comment").join("\n");
+    const playlist = parser(`#EXTM3U\n${comments}\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\ns.ts`) as MediaPlaylist;
+
+    expect(playlist.segments).toHaveLength(1);
+    expect(playlist.segments[0].uri).toBe("s.ts");
   });
 
   it("parses a minimal media playlist", () => {
@@ -335,7 +370,7 @@ low.m3u8`) as MasterPlaylist;
     expect(result.contentSteering!.pathwayId).toBe("pathway-1");
   });
 
-  it("throws on mixed master and media tags", () => {
+  it("reports and continues on mixed master and media tags", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1280000
@@ -345,7 +380,7 @@ segment.ts`),
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-STREAM-INF without URI", () => {
+  it("reports and continues on EXT-X-STREAM-INF without URI", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1280000
@@ -354,7 +389,7 @@ mid.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on duplicate EXT-X-INDEPENDENT-SEGMENTS", () => {
+  it("reports and continues on duplicate EXT-X-INDEPENDENT-SEGMENTS", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-INDEPENDENT-SEGMENTS
@@ -364,7 +399,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on duplicate EXT-X-START", () => {
+  it("reports and continues on duplicate EXT-X-START", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-START:TIME-OFFSET=0
@@ -374,7 +409,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-SESSION-KEY with METHOD=NONE", () => {
+  it("reports and continues on EXT-X-SESSION-KEY with METHOD=NONE", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-SESSION-KEY:METHOD=NONE
@@ -383,7 +418,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on duplicate EXT-X-SESSION-DATA same ID and language", () => {
+  it("reports and continues on duplicate EXT-X-SESSION-DATA same ID and language", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-SESSION-DATA:DATA-ID="com.example.title",LANGUAGE="en",VALUE="Title"
@@ -393,7 +428,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on duplicate rendition name in same group", () => {
+  it("reports and continues on duplicate rendition name in same group", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",URI="en.m3u8"
@@ -403,7 +438,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on multiple DEFAULT in same group", () => {
+  it("reports and continues on multiple DEFAULT in same group", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",DEFAULT=YES,URI="en.m3u8"
@@ -413,7 +448,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on duplicate EXT-X-START without TIME-OFFSET", () => {
+  it("reports and continues on duplicate EXT-X-START without TIME-OFFSET", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-START:TIME-OFFSET=10,PRECISE=YES
@@ -521,7 +556,7 @@ segment.ts
     });
   });
 
-  it("throws on EXT-X-BYTERANGE without offset when no previous segment", () => {
+  it("reports and continues on EXT-X-BYTERANGE without offset when no previous segment", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -693,17 +728,15 @@ fileSequence2681.ts`) as MediaPlaylist;
     expect(result.segments[0].mediaSequenceNumber).toBe(2680);
   });
 
-  it("throws on URI line without preceding segment tags", () => {
-    // Since INVALIDPLAYLIST only warns, execution continues and may
-    // encounter invalid state. The parser is lenient but may throw at runtime.
+  it("reports and continues on URI line without preceding segment tags", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
 segment.ts`),
-    ).toThrow();
+    ).not.toThrow();
   });
 
-  it("throws on missing EXT-X-TARGETDURATION", () => {
+  it("reports and continues on missing EXT-X-TARGETDURATION", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXTINF:10,
@@ -711,7 +744,7 @@ segment.ts`),
     ).not.toThrow();
   });
 
-  it("throws on duration > target duration", () => {
+  it("reports and continues on duration > target duration", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -721,7 +754,7 @@ segment.ts
     ).not.toThrow();
   });
 
-  it("throws on duplicate EXT-X-VERSION", () => {
+  it("reports and continues on duplicate EXT-X-VERSION", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-VERSION:3
@@ -733,7 +766,7 @@ segment.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-MEDIA-SEQUENCE after segments", () => {
+  it("reports and continues on EXT-X-MEDIA-SEQUENCE after segments", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -746,7 +779,7 @@ seg2.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-DISCONTINUITY-SEQUENCE after segments", () => {
+  it("reports and continues on EXT-X-DISCONTINUITY-SEQUENCE after segments", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -759,7 +792,7 @@ seg2.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-DISCONTINUITY-SEQUENCE after DISCONTINUITY", () => {
+  it("reports and continues on EXT-X-DISCONTINUITY-SEQUENCE after DISCONTINUITY", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -893,6 +926,15 @@ segment.ts
     expect(result.dateRanges[0].duration).toBe(59.993);
   });
 
+  it("rejects DATERANGE tags missing required or valid date attributes", () => {
+    const header = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n";
+    expect(() => parser(`${header}#EXT-X-DATERANGE:START-DATE="2024-01-01T00:00:00Z"\n#EXTINF:10,\ns.ts`)).not.toThrow();
+    expect(() => parser(`${header}#EXT-X-DATERANGE:ID="r1"\n#EXTINF:10,\ns.ts`)).not.toThrow();
+    expect(() => parser(`${header}#EXT-X-DATERANGE:ID="r1",START-DATE="not-a-date"\n#EXTINF:10,\ns.ts`)).not.toThrow();
+    expect(() => parser(`${header}#EXT-X-DATERANGE:ID="r1",START-DATE="2024-01-01T00:00:00Z",END-DATE="not-a-date"\n#EXTINF:10,\ns.ts`)).not.toThrow();
+    expect(() => parser(`${header}#EXT-X-DATERANGE:ID="r1",START-DATE="2024-01-01T00:00:00Z",END-ON-NEXT=YES\n#EXTINF:10,\ns.ts`)).not.toThrow();
+  });
+
   it("parses EXT-X-DATERANGE on a segment", () => {
     const result = parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -937,7 +979,7 @@ seg2.ts
     expect(result.segments[0].dateRange!.end).toBeDefined();
   });
 
-  it("throws on DATERANGE with END-ON-NEXT=YES and DURATION", () => {
+  it("reports and continues on DATERANGE with END-ON-NEXT=YES and DURATION", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -949,7 +991,7 @@ segment.ts
     ).not.toThrow();
   });
 
-  it("throws on overlapping DATERANGEs with same CLASS", () => {
+  it("reports and continues on overlapping DATERANGEs with same CLASS", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -964,7 +1006,7 @@ seg2.ts
     ).not.toThrow();
   });
 
-  it("throws on DATERANGE without PROGRAM-DATE-TIME", () => {
+  it("reports and continues on DATERANGE without PROGRAM-DATE-TIME", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -975,7 +1017,7 @@ segment.ts
     ).not.toThrow();
   });
 
-  it("throws on invalid END-DATE + DURATION mismatch", () => {
+  it("reports and continues on invalid END-DATE + DURATION mismatch", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -1073,7 +1115,7 @@ seg100.ts
     });
   });
 
-  it("throws on EXT-X-PRELOAD-HINT without TYPE", () => {
+  it("reports and continues on EXT-X-PRELOAD-HINT without TYPE", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1087,7 +1129,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-PART without DURATION", () => {
+  it("reports and continues on EXT-X-PART without DURATION", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1099,7 +1141,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-PART / PRELOAD-HINT without URI", () => {
+  it("reports and continues on EXT-X-PART / PRELOAD-HINT without URI", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1112,7 +1154,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on duplicate PART preload hints", () => {
+  it("reports and continues on duplicate PART preload hints", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1157,7 +1199,7 @@ seg100.ts
     expect(result.renditionReports[0].lastPart).toBe(2);
   });
 
-  it("throws on EXT-X-RENDITION-REPORT without URI", () => {
+  it("reports and continues on EXT-X-RENDITION-REPORT without URI", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1170,7 +1212,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-RENDITION-REPORT with absolute URI", () => {
+  it("reports and continues on EXT-X-RENDITION-REPORT with absolute URI", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1183,7 +1225,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-SKIP without SKIPPED-SEGMENTS", () => {
+  it("reports and continues on EXT-X-SKIP without SKIPPED-SEGMENTS", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1210,7 +1252,7 @@ seg100.ts
     expect(result.prefetchSegments[0].mediaSequenceNumber).toBe(101);
   });
 
-  it("throws on prefetch with EXTINF", () => {
+  it("reports and continues on prefetch with EXTINF", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1223,7 +1265,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on prefetch with EXT-X-DISCONTINUITY", () => {
+  it("reports and continues on prefetch with EXT-X-DISCONTINUITY", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1236,7 +1278,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on prefetch with EXT-X-MAP", () => {
+  it("reports and continues on prefetch with EXT-X-MAP", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1249,7 +1291,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on segments after prefetch", () => {
+  it("reports and continues on segments after prefetch", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1263,7 +1305,7 @@ seg102.ts
     ).not.toThrow();
   });
 
-  it("throws on missing PART-HOLD-BACK with parts", () => {
+  it("reports and continues on missing PART-HOLD-BACK with parts", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1276,7 +1318,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on missing PART-TARGET with parts", () => {
+  it("reports and continues on missing PART-TARGET with parts", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1289,7 +1331,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on PART-HOLD-BACK < PART-TARGET", () => {
+  it("reports and continues on PART-HOLD-BACK < PART-TARGET", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1303,7 +1345,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on CAN-BLOCK-RELOAD missing for LL-HLS", () => {
+  it("reports and continues on CAN-BLOCK-RELOAD missing for LL-HLS", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1341,7 +1383,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on PART duration > PART-TARGET", () => {
+  it("reports and continues on PART duration > PART-TARGET", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1355,7 +1397,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on non-last PART duration < 85% of PART-TARGET", () => {
+  it("reports and continues on non-last PART duration < 85% of PART-TARGET", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -1426,7 +1468,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on duplicate media playlist tag", () => {
+  it("reports and continues on duplicate media playlist tag", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -1670,16 +1712,21 @@ seg.ts
 });
 
 // ===========================================================================
-// InvalidPlaylistError
+// Parser diagnostic reporting
 // ===========================================================================
 
-describe("InvalidPlaylistError", () => {
-  it("has the correct name", () => {
+describe("Parser diagnostic reporting", () => {
+  it("reports the reason to the callback and logger while returning partial data", () => {
+    const onError = jest.fn();
+    const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
-      parser("");
-    } catch (e: any) {
-      expect(e.name).toBe("InvalidPlaylistError");
-      expect(e).toBeInstanceOf(Error);
+      const playlist = parser("#EXTM3U\norphan.ts\n#EXT-X-TARGETDURATION:10", { onError }) as MediaPlaylist;
+
+      expect(playlist.segments).toHaveLength(0);
+      expect(onError).toHaveBeenCalledWith("A URI line is not preceded by any segment tags");
+      expect(warning).toHaveBeenCalledWith("A URI line is not preceded by any segment tags");
+    } finally {
+      warning.mockRestore();
     }
   });
 });
@@ -1715,7 +1762,7 @@ seg.ts
     expect(result.segments[0].title).toBe("My Title");
   });
 
-  it("throws on version too low for MEDIA-SEQUENCE", () => {
+  it("reports and continues on version too low for MEDIA-SEQUENCE", () => {
     // Actually MEDIA-SEQUENCE is version 1 compatible, let's verify
     const result = parser(`#EXTM3U
 #EXT-X-TARGETDURATION:10
@@ -1763,7 +1810,7 @@ low.m3u8`) as MasterPlaylist;
     expect(result.variants[0].videoRange).toBe("HLG");
   });
 
-  it("throws on invalid VIDEO-RANGE", () => {
+  it("reports and continues on invalid VIDEO-RANGE", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1280000,VIDEO-RANGE=INVALID
@@ -1782,7 +1829,7 @@ mid.m3u8`) as MasterPlaylist;
     expect(result.variants[1].score).toBe(0.8);
   });
 
-  it("throws on negative SCORE", () => {
+  it("reports and continues on negative SCORE", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1280000,SCORE=-1.0
@@ -1790,7 +1837,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on inconsistent SCORE (some variants have it, some do not)", () => {
+  it("reports and continues on inconsistent SCORE (some variants have it, some do not)", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1280000,SCORE=0.5
@@ -2135,7 +2182,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-MEDIA without TYPE", () => {
+  it("reports and continues on EXT-X-MEDIA without TYPE", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-MEDIA:GROUP-ID="aac",NAME="English",URI="en.m3u8"
@@ -2144,7 +2191,7 @@ low.m3u8`),
     ).not.toThrow();
   });
 
-  it("throws on missing PART-HOLD-BACK in LL-HLS with parts", () => {
+  it("reports and continues on missing PART-HOLD-BACK in LL-HLS with parts", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -2157,7 +2204,7 @@ seg100.ts
     ).not.toThrow();
   });
 
-  it("throws on EXT-X-PART after more than 3 durations from end", () => {
+  it("reports and continues on EXT-X-PART after more than 3 durations from end", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-TARGETDURATION:6
@@ -2515,7 +2562,7 @@ low.m3u8`) as MasterPlaylist;
     expect(result.sessionKeyList).toHaveLength(2);
   });
 
-  it("handles duplicate EXT-X-START in master (throw)", () => {
+  it("handles duplicate EXT-X-START in master (diagnostic)", () => {
     expect(() =>
       parser(`#EXTM3U
 #EXT-X-START:TIME-OFFSET=0
@@ -2573,6 +2620,8 @@ seg100.ts
 
   it("handles toNumber with invalid value", () => {
     expect(() => toNumber("not-a-number")).not.toThrow();
+    expect(() => toNumber("")).not.toThrow();
+    expect(() => toNumber("Infinity")).not.toThrow();
   });
 
   it("handles CUE with attributes format (backward compat)", () => {

@@ -1018,6 +1018,12 @@ export interface MediaPlaylist {
    */
   version?: number;
   /**
+   * Legacy cache directive from older HLS playlists.
+   *
+   * Whether caching is allowed (`#EXT-X-ALLOW-CACHE`); omitted when absent.
+   */
+  allowCache?: boolean;
+  /**
    * 是否标记了独立片段。
    *
    * Whether independent segments are signaled.
@@ -1187,6 +1193,15 @@ export interface ParserOptions {
    * ```
    */
   uri?: string;
+  /**
+   * 解析发现问题时调用，传入可读的错误原因；解析会继续并返回部分结果。
+   *
+   * Called with a diagnostic reason when parsing encounters invalid input.
+   * Parsing continues and returns the partial playlist.
+   */
+  // The parameter name documents the reason passed to consumers.
+  // eslint-disable-next-line no-unused-vars
+  onError?: (reason: string) => void;
   /**
    * 自定义标签解析器，键为标签名（不含 # 前缀）。
    *
