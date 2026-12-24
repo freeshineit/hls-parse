@@ -1,5 +1,5 @@
 /*
-* @skax/hls-parse v0.0.1-beta.12
+* @skax/hls-parse v0.0.1
 * Copyright (c) 2026-12-24 ShineShao <xiaoshaoqq@gmail.com>
 * Released under the MIT License.
 */
